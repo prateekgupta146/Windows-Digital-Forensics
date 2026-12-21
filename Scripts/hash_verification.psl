@@ -1,0 +1,170 @@
+# ============================================================
+# Windows Digital Forensics
+# Script: hash_verification.ps1
+# Purpose: SHA-256 Evidence Integrity Verification
+# ============================================================
+
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$EvidencePath,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ComparisonPath
+)
+
+$ErrorActionPreference = "Stop"
+
+Write-Host "============================================"
+Write-Host " WINDOWS DIGITAL FORENSICS"
+Write-Host " SHA-256 HASH VERIFICATION"
+Write-Host "============================================"
+
+# Validate evidence directory
+if (-not (Test-Path -LiteralPath $EvidencePath -PathType Container)) {
+    Write-Error "Evidence directory does not exist."
+    exit 1
+}
+
+$EvidencePath = (Resolve-Path -LiteralPath $EvidencePath).Path
+
+# Create output directory
+$OutputPath = Join-Path $EvidencePath "hash-verification"
+
+New-Item -ItemType Directory -Path $OutputPath -Force |
+    Out-Null
+
+$Timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+
+$ManifestPath = Join-Path $OutputPath "SHA256_MANIFEST_$Timestamp.csv"
+
+$Results = @()
+
+Write-Host "`nCalculating SHA-256 hashes..."
+
+$Files = Get-ChildItem -LiteralPath $EvidencePath `
+    -File -Recurse |
+    Where-Object {
+        $_.FullName -notlike "$OutputPath\*"
+    }
+
+foreach ($File in $Files) {
+
+    try {
+
+        $Hash = Get-FileHash `
+            -LiteralPath $File.FullName `
+            -Algorithm SHA256
+
+        $Results += [PSCustomObject]@{
+
+            FileName = $File.Name
+
+            RelativePath = $File.FullName.Substring(
+                $EvidencePath.Length
+            ).TrimStart('\')
+
+            FileSizeBytes = $File.Length
+
+            SHA256 = $Hash.Hash
+
+            VerificationStatus = "HASH_GENERATED"
+
+            TimestampUTC = (Get-Date).ToUniversalTime().ToString("o")
+        }
+
+        Write-Host "[SUCCESS] $($File.Name)" -ForegroundColor Green
+
+    }
+    catch {
+
+        Write-Warning "Unable to hash: $($File.FullName)"
+
+    }
+}
+
+# Export hash manifest
+$Results |
+    Export-Csv -Path $ManifestPath -NoTypeInformation
+
+Write-Host "`nHash manifest created:"
+Write-Host $ManifestPath
+
+# Optional directory comparison
+if ($ComparisonPath) {
+
+    if (-not (Test-Path -LiteralPath $ComparisonPath -PathType Container)) {
+        Write-Error "Comparison directory does not exist."
+        exit 1
+    }
+
+    $ComparisonPath = (Resolve-Path -LiteralPath $ComparisonPath).Path
+
+    Write-Host "`nComparing evidence directories..."
+
+    $ComparisonResults = @()
+
+    foreach ($Item in $Results) {
+
+        $WorkingFile = Join-Path `
+            $ComparisonPath `
+            $Item.RelativePath
+
+        if (Test-Path -LiteralPath $WorkingFile -PathType Leaf) {
+
+            $WorkingHash = Get-FileHash `
+                -LiteralPath $WorkingFile `
+                -Algorithm SHA256
+
+            if ($Item.SHA256 -eq $WorkingHash.Hash) {
+
+                $Status = "MATCH"
+
+            }
+            else {
+
+                $Status = "MISMATCH"
+
+            }
+
+        }
+        else {
+
+            $WorkingHash = $null
+            $Status = "MISSING"
+
+        }
+
+        $ComparisonResults += [PSCustomObject]@{
+
+            RelativePath = $Item.RelativePath
+
+            OriginalSHA256 = $Item.SHA256
+
+            WorkingCopySHA256 = if ($WorkingHash) {
+                $WorkingHash.Hash
+            } else {
+                ""
+            }
+
+            Status = $Status
+
+        }
+
+        Write-Host "$($Item.RelativePath): $Status"
+
+    }
+
+    $ComparisonFile = Join-Path `
+        $OutputPath `
+        "HASH_COMPARISON_$Timestamp.csv"
+
+    $ComparisonResults |
+        Export-Csv -Path $ComparisonFile -NoTypeInformation
+
+    Write-Host "`nComparison report:"
+    Write-Host $ComparisonFile
+
+}
+
+Write-Host "`nHash verification completed."
+Write-Host "============================================"
